@@ -1,0 +1,68 @@
+{
+  "game": "26.4.1",
+  "sdk": "a397caeaceaf33013856fcc42e439022effa5edb",
+  "registry": "89a9c6e031955bdb137efb347c1288b06ceef8da",
+  "official": [
+    "zoom",
+    "coords-hud",
+    "fps-overlay"
+  ],
+  "packages": {
+    "appleskin_plus": {
+      "license": "Unlicense",
+      "name": "appleskin_plus.hmod",
+      "url": "https://github.com/horizon-rust/horizon-mods/releases/download/appleskin_plus-2.0.4/appleskin_plus.hmod",
+      "size": 4262139,
+      "sha256": "e97c480583681d9f9b0269be6ac7242bd1704801f4513be00e50dbc65f5de918"
+    },
+    "chat_heads": {
+      "license": "MPL-2.0",
+      "name": "chat_heads-0.1.1.hmod",
+      "url": "https://github.com/horizon-rust/horizon-mods/releases/download/chat_heads-0.1.1/chat_heads-0.1.1.hmod",
+      "size": 24701,
+      "sha256": "8dac58292e99b764005a194b9e30485d430bb33af5850a27f7dae1526e93d1b8"
+    },
+    "equipment_hud": {
+      "license": "MIT",
+      "name": "equipment_hud-0.1.1.hmod",
+      "url": "https://github.com/horizon-rust/horizon-mods/releases/download/equipment_hud-0.1.1/equipment_hud-0.1.1.hmod",
+      "size": 24789,
+      "sha256": "5d17c89d1304a8f4b4514bb2a7dc9a463d70fe9aac543dc7b9244165417fdb3e"
+    },
+    "fullbright_nofog": {
+      "license": "MIT",
+      "name": "fullbright_nofog-2.0.0.hmod",
+      "url": "https://github.com/horizon-rust/horizon-mods/releases/download/fullbright_nofog-2.0.0/fullbright_nofog-2.0.0.hmod",
+      "size": 26351,
+      "sha256": "fe7e3c88819f24a9a3583c64e58c54a551c8ef753809c0542b92449a0af9751a"
+    },
+    "hitbox_colors": {
+      "license": "MIT",
+      "name": "hitbox_colors-2.0.0.hmod",
+      "url": "https://github.com/horizon-rust/horizon-mods/releases/download/hitbox_colors-2.0.0/hitbox_colors-2.0.0.hmod",
+      "size": 38443,
+      "sha256": "02715f471325147f2affa42511098427515b8ee10148c9b3f058a17899e3306d"
+    },
+    "jade_horizon": {
+      "license": "CC-BY-NC-SA-4.0",
+      "name": "jade_horizon-0.1.4.hmod",
+      "url": "https://github.com/horizon-rust/horizon-mods/releases/download/jade_horizon-0.1.4/jade_horizon-0.1.4.hmod",
+      "size": 3394322,
+      "sha256": "d6b2738f4410564941aff263f8f552b2fa22805f3bb45051a0bb5a5da84520ad"
+    },
+    "jei_horizon": {
+      "license": "MIT",
+      "name": "jei_horizon-0.5.0.hmod",
+      "url": "https://github.com/horizon-rust/horizon-mods/releases/download/jei_horizon-0.5.0/jei_horizon-0.5.0.hmod",
+      "size": 4637500,
+      "sha256": "588612bdddc31559874a7185d1e8307321382437adbe104dd18fa4c557dd306b"
+    },
+    "world_map_waypoints": {
+      "license": "MIT",
+      "name": "world_map_waypoints-0.3.0.hmod",
+      "url": "https://github.com/horizon-rust/horizon-mods/releases/download/world_map_waypoints-0.3.0/world_map_waypoints-0.3.0.hmod",
+      "size": 142085,
+      "sha256": "4c0f9399c0e3f04575ef3674a9f89531fc595edf4c7242ec1ab4604eafb2d89a"
+    }
+  }
+}

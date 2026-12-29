@@ -1,0 +1,9 @@
+id = "decoctum_crosshair"
+name = "Crosshair Indicator"
+version = "0.3.0"
+description = "Highlights the reticle when aiming at a living target."
+authors = ["Decoctum"]
+license = "MIT"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]

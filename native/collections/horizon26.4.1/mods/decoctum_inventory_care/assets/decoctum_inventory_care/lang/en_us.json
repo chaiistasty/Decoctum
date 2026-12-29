@@ -1,0 +1,6 @@
+{
+  "decoctum_inventory_care.threshold": "Warn at remaining durability",
+  "decoctum_inventory_care.low": "5%",
+  "decoctum_inventory_care.normal": "10%",
+  "decoctum_inventory_care.high": "20%"
+}

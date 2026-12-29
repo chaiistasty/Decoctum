@@ -1,0 +1,9 @@
+id = "decoctum_inventory_sort"
+name = "Inventory Sort"
+version = "0.3.0"
+description = "Use /sortpack to sort backpack slots by item type and stack size, keeping the hotbar intact."
+authors = ["Decoctum"]
+license = "MIT"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]

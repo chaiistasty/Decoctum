@@ -1,0 +1,58 @@
+/* Decoctum Tea: dark CRT phosphor, without flicker or overlays. */
+QMainWindow, QDialog {
+    background-color: #101b17;
+    color: #c4ddbe;
+}
+QToolBar {
+    background-color: #14231b;
+    border: none;
+    border-bottom: 1px solid #314c38;
+    spacing: 4px;
+}
+QStatusBar {
+    background-color: #09120e;
+    color: #b7d3ad;
+    border-top: 1px solid #314c38;
+}
+QStatusBar QLabel {
+    color: #b7d3ad;
+    background-color: transparent;
+}
+QLineEdit, QPlainTextEdit, QTextEdit, QAbstractItemView {
+    background-color: #09120e;
+    color: #c4ddbe;
+    selection-background-color: #93c989;
+    selection-color: #09120e;
+    border: 1px solid #314c38;
+    border-radius: 2px;
+}
+QLineEdit { padding: 4px 6px; }
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {
+    border-color: #a8d89b;
+}
+QPushButton, QComboBox {
+    background-color: #1b2d22;
+    color: #d6e8c9;
+    border: 1px solid #46644a;
+    border-radius: 3px;
+    padding: 5px 10px;
+}
+QPushButton:hover, QComboBox:hover {
+    background-color: #263e2d;
+    border-color: #a8d89b;
+}
+QPushButton:pressed { background-color: #314c38; }
+QPushButton:focus, QComboBox:focus { border-color: #e2b16d; }
+QPushButton:disabled, QComboBox:disabled {
+    color: #6c8570;
+    background-color: #142019;
+    border-color: #293d2e;
+}
+QToolButton:hover { background-color: #263e2d; }
+QToolButton:checked { background-color: #314c38; }
+QToolTip {
+    color: #e0eed5;
+    background-color: #1c3024;
+    border: 1px solid #6e956b;
+    padding: 5px;
+}

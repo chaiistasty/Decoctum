@@ -1,0 +1,94 @@
+name: Build client and mods
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build.yml"
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          update: true
+          pacboy: >-
+            clang:p cmake:p ninja:p extra-cmake-modules:p python:p llvm:p
+            qt6-base:p qt6-svg:p qt6-imageformats:p qt6-networkauth:p
+            cmark:p qrencode:p tomlplusplus:p libarchive:p zlib:p
+      - name: Build and assemble runtime
+        run: |
+          set -eu
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DBUILD_TESTING=ON -DLauncher_BUILD_PLATFORM=Windows-x64-Decoctum -DCMAKE_INSTALL_PREFIX="$PWD/dist"
+          cmake --build build --parallel 4 --target decoctum decoctum_filelink HorizonDistributionSmoke
+          for part in Runtime Unspecified portable; do
+            cmake --install build --component "$part"
+          done
+          cp launcher/qtlogging.ini dist/
+          python scripts/windows-runtime.py dist /clang64 /clang64/bin/llvm-objdump.exe dist/system-imports.json
+          cp LICENSE COPYING.md THIRD_PARTY_NOTICES.md dist/
+          cp -r /clang64/share/licenses dist/licenses
+          pacman -Q >dist/licenses/msys2-packages.txt
+          cp build/HorizonDistributionSmoke.exe dist/
+          test -f dist/portable.txt
+          test -f dist/jars/JavaCheck.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-x64
+          path: dist/
+          retention-days: 3
+
+  mods:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '3'
+      RUSTUP_TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned compiler and sources
+        run: |
+          set -eu
+          rustup toolchain install 1.99.1 --profile minimal --component rust-src --target wasm32-unknown-unknown
+          mkdir work
+          lock=native/collections/horizon26.4.1/sources.json
+          for pair in horizon:sdk horizon-mods:registry; do
+            repo=${pair%:*}
+            id=${pair#*:}
+            rev=$(jq -r ".$id" "$lock")
+            git init -q work/"$id"
+            git -C work/"$id" fetch -q --depth=1 https://github.com/horizon-rust/"$repo".git "$rev"
+            git -C work/"$id" checkout -q --detach "$rev"
+          done
+          cargo build --manifest-path work/sdk/Cargo.toml --locked --target-dir work/target -p cargo-horizon-mod
+      - name: Build and verify portable modules
+        run: |
+          python3 scripts/build-portable-mods.py work
+          python3 scripts/package-portable-mods.py work/portable
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Collection
+          path: |
+            work/portable/
+            work/*.log
+          retention-days: 3

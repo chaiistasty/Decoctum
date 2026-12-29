@@ -1,0 +1,1290 @@
+diff --git a/launcher/Cargo.toml b/launcher/Cargo.toml
+index d5e823f..ae638fa 100644
+--- a/launcher/Cargo.toml
++++ b/launcher/Cargo.toml
+@@ -5,6 +5,19 @@ edition = "2021"
+ license = "MIT"
+ description = "Downloads, prepares and starts Horizon builds"
+ 
++[features]
++default = ["gui"]
++gui = ["dep:gpui", "dep:gpui_platform"]
++
++[[bin]]
++name = "horizon-launcher"
++path = "src/main.rs"
++required-features = ["gui"]
++
++[[bin]]
++name = "decoctum-horizon-tools"
++path = "src/bin/decoctum-horizon-tools.rs"
++
+ [workspace]
+ 
+ [dependencies]
+@@ -12,8 +25,8 @@ description = "Downloads, prepares and starts Horizon builds"
+ horizon-mod-api-gen = { path = "../crates/horizon-mod-api-gen" }
+ # GPUI Fast (longbridge/gpui-fast): Zed's GPUI with retained views and cached scroll layers, under
+ # its own name. wgpu renders on Linux, not blade (#3812).
+-gpui = { package = "gpui-fast", version = "0.1.13" }
+-gpui_platform = { package = "gpui-fast-platform", version = "0.1.13", features = ["wayland", "x11", "font-kit"] }
++gpui = { package = "gpui-fast", version = "0.1.13", optional = true }
++gpui_platform = { package = "gpui-fast-platform", version = "0.1.13", features = ["wayland", "x11", "font-kit"], optional = true }
+ ureq = { version = "2", features = ["json", "tls"], default-features = false }
+ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
+diff --git a/launcher/src/atomic_file.rs b/launcher/src/atomic_file.rs
+new file mode 100644
+index 0000000..7036e53
+--- /dev/null
++++ b/launcher/src/atomic_file.rs
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: MIT
++//! Atomic replacement for instance options changed by the headless adapter.
++use std::{
++    fs,
++    io::{self, Write},
++    path::Path,
++};
++
++pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
++    write_with(path, |file| file.write_all(bytes))
++}
++
++fn write_with(path: &Path, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
++    use std::sync::atomic::{AtomicU64, Ordering};
++    static NEXT: AtomicU64 = AtomicU64::new(0);
++    let parent = path
++        .parent()
++        .ok_or_else(|| io::Error::other("Missing file parent"))?;
++    fs::create_dir_all(parent)?;
++    let temporary = parent.join(format!(
++        ".decoctum-options-{}-{}.tmp",
++        std::process::id(),
++        NEXT.fetch_add(1, Ordering::Relaxed)
++    ));
++    // create_new refuses a pre-existing link/file; rename is the only mutation of
++    // the original. SIGKILL can leave an unused temporary, never a truncated option.
++    let mut file = fs::OpenOptions::new()
++        .write(true)
++        .create_new(true)
++        .open(&temporary)?;
++    let result = (|| {
++        if let Ok(metadata) = fs::metadata(path) {
++            file.set_permissions(metadata.permissions())?;
++        }
++        fill(&mut file)?;
++        file.sync_all()?;
++        drop(file);
++        fs::rename(&temporary, path)
++    })();
++    if result.is_err() {
++        let _ = fs::remove_file(&temporary);
++    }
++    result
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn path(name: &str) -> std::path::PathBuf {
++        let root =
++            std::env::temp_dir().join(format!("decoctum-atomic-{}-{name}", std::process::id()));
++        fs::create_dir_all(&root).unwrap();
++        root.join("options.txt")
++    }
++    #[test]
++    fn interrupted_write_preserves_prior_file() {
++        let path = path("interrupted");
++        fs::write(&path, "original options").unwrap();
++        let result = write_with(&path, |file| {
++            assert_eq!(fs::read_to_string(&path).unwrap(), "original options");
++            file.write_all(b"incomplete replacement")?;
++            Err(io::Error::other("simulated interrupted writer"))
++        });
++        assert!(result.is_err());
++        assert_eq!(fs::read_to_string(path).unwrap(), "original options");
++    }
++    #[test]
++    fn commits_complete_replacement_and_preserves_permissions() {
++        let path = path("commit");
++        fs::write(&path, "old").unwrap();
++        let permissions = fs::metadata(&path).unwrap().permissions();
++        write(&path, b"complete new options").unwrap();
++        assert_eq!(fs::read_to_string(&path).unwrap(), "complete new options");
++        assert_eq!(fs::metadata(path).unwrap().permissions(), permissions);
++    }
++}
+diff --git a/launcher/src/browser/java.rs b/launcher/src/browser/java.rs
+index 884f636..72ee65d 100644
+--- a/launcher/src/browser/java.rs
++++ b/launcher/src/browser/java.rs
+@@ -138,7 +138,7 @@ pub fn set_enabled(home: &Path, id: &str, on: bool) -> Result<(), String> {
+     if !out.is_empty() {
+         out.push('\n');
+     }
+-    fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))
++    crate::atomic_file::write(&path, out.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+ }
+ 
+ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+diff --git a/launcher/src/lib.rs b/launcher/src/lib.rs
+index 13428a4..608b0db 100644
+--- a/launcher/src/lib.rs
++++ b/launcher/src/lib.rs
+@@ -1,6 +1,7 @@
+ //! The launcher's core, shared by the GUI, the CLI and the MCP server.
+ pub mod account;
+ pub mod agents;
++mod atomic_file;
+ pub mod backend;
+ pub mod browser;
+ pub mod build_import;
+@@ -33,6 +34,7 @@ pub mod mojang;
+ mod native_cache;
+ pub mod native_fit;
+ pub mod native_mods;
++pub mod native_source;
+ pub mod native_status;
+ pub mod nightly;
+ pub mod other_launchers;
+diff --git a/launcher/src/native_mods.rs b/launcher/src/native_mods.rs
+index dee3a3d..6d2e95b 100644
+--- a/launcher/src/native_mods.rs
++++ b/launcher/src/native_mods.rs
+@@ -147,7 +147,7 @@ impl Target {
+ 
+     /// The name the built binary is installed under: the game's own, the engine's
+     /// (`horizon-engine`, docs/server.md).
+-    fn binary(self) -> String {
++    pub fn binary(self) -> String {
+         match self {
+             Self::Client => backend::CLIENT.into(),
+             Self::Server => format!("horizon-engine{}", std::env::consts::EXE_SUFFIX),
+@@ -618,15 +618,29 @@ pub fn installed_mods(home: &Path) -> Result<PathBuf, String> {
+     let mut paths: Vec<PathBuf> = fs::read_dir(home.join(INSTALLED))
+         .map(|dir| dir.flatten().map(|e| e.path()).collect())
+         .unwrap_or_default();
+-    paths.retain(|p| p.extension().is_some_and(|e| e == "hnmod"));
++    paths.extend(
++        fs::read_dir(home.join(crate::browser::java::MODS_DIR))
++            .into_iter()
++            .flatten()
++            .flatten()
++            .map(|e| e.path())
++            .filter(|p| {
++                p.extension().is_some_and(|e| e == "hmod") && horizon_mods::index::native::holds(p)
++            }),
++    );
++    paths.retain(|p| horizon_mods::index::native::is_file(p));
+     paths.sort();
+     let mut count = 0;
++    let mut seen = std::collections::HashSet::new();
+     for path in paths {
+         let bundle = horizon_mods::index::native::Bundle::read(&path)
+             .map_err(|e| format!("{}: {e}", path.display()))?;
+         if !crate::browser::java::is_enabled(home, &bundle.manifest.id) {
+             continue;
+         }
++        if !seen.insert(bundle.manifest.id.clone()) {
++            return Err(format!("Duplicate native mod id {}.", bundle.manifest.id));
++        }
+         let dir = out.join(&bundle.manifest.id);
+         for (name, bytes) in &bundle.files {
+             let to = dir.join(name);
+@@ -1511,6 +1525,14 @@ pub fn version_for(
+     bundles: &[Bundle],
+ ) -> Result<String, String> {
+     let mut hash = Sha256::new();
++    if let Some(patches) = crate::native_source::fingerprint(revision)? {
++        hash.update(patches.as_bytes());
++        hash.update([0]);
++    }
++    if let Some(local) = local_source(revision)? {
++        hash.update(local.fingerprint.as_bytes());
++        hash.update([0]);
++    }
+     let (cargo_profile, configs) = profile.cargo();
+     for part in [mixins, cargo_profile]
+         .into_iter()
+@@ -1736,6 +1758,9 @@ fn run_checked(
+             .lines()
+             .map_while(Result::ok)
+         {
++            if std::env::var_os("HORIZON_NATIVE_LOG_STDERR").is_some() {
++                eprintln!("{text}");
++            }
+             if let Some(kept) = log_text(&text) {
+                 let _ = writeln!(log, "{kept}");
+             }
+@@ -2027,11 +2052,181 @@ fn post_build_programs(
+     Ok(out)
+ }
+ 
++#[derive(Clone)]
++struct LocalSource {
++    root: PathBuf,
++    revision: String,
++    fingerprint: String,
++    files: Vec<(String, PathBuf)>,
++}
++
++/// An explicit source fork, snapshotted once per helper process. Git's tracked and untracked
++/// nonignored files participate in both the snapshot and build key; generated/ignored caches do not.
++fn local_source(revision: &str) -> Result<Option<LocalSource>, String> {
++    static SOURCE: std::sync::OnceLock<Result<Option<LocalSource>, String>> =
++        std::sync::OnceLock::new();
++    let local = SOURCE
++        .get_or_init(|| {
++            let Some(path) = std::env::var_os("HORIZON_NATIVE_SOURCE") else {
++                return Ok(None);
++            };
++            let root = PathBuf::from(path);
++            if !root.is_absolute() {
++                return Err("HORIZON_NATIVE_SOURCE must be absolute.".into());
++            }
++            let root = root.canonicalize().map_err(|e| e.to_string())?;
++            let git = |args: &[&str]| -> Result<Vec<u8>, String> {
++                let output = crate::process::command("git")
++                    .arg("-C")
++                    .arg(&root)
++                    .args(args)
++                    .output()
++                    .map_err(|e| e.to_string())?;
++                if !output.status.success() {
++                    return Err(String::from_utf8_lossy(&output.stderr).into_owned());
++                }
++                Ok(output.stdout)
++            };
++            let head = String::from_utf8(git(&["rev-parse", "HEAD"])?)
++                .map_err(|e| e.to_string())?
++                .trim()
++                .to_string();
++            if !is_revision(&head) {
++                return Err("Local source has no exact git revision.".into());
++            }
++            let names = git(&[
++                "ls-files",
++                "--cached",
++                "--others",
++                "--exclude-standard",
++                "-z",
++            ])?;
++            let names = String::from_utf8(names).map_err(|e| e.to_string())?;
++            let mut paths: Vec<_> = names.split('\0').filter(|n| !n.is_empty()).collect();
++            paths.sort_unstable();
++            paths.dedup();
++            let mut files = Vec::new();
++            let mut hash = Sha256::new();
++            for name in paths {
++                if Path::new(name)
++                    .components()
++                    .any(|p| !matches!(p, std::path::Component::Normal(_)))
++                {
++                    return Err("Unsafe local source filename.".into());
++                }
++                let path = root.join(name);
++                let meta = match fs::symlink_metadata(&path) {
++                    Ok(m) => m,
++                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
++                    Err(e) => return Err(e.to_string()),
++                };
++                // Upstream's CLAUDE.md is a documentation link; source archives omit it too.
++                // Code, configuration and data links remain a hard error below.
++                if meta.file_type().is_symlink()
++                    && Path::new(name).extension().is_some_and(|e| e == "md")
++                {
++                    continue;
++                }
++                if !meta.is_file()
++                    || !path
++                        .canonicalize()
++                        .map_err(|e| e.to_string())?
++                        .starts_with(&root)
++                {
++                    return Err(format!(
++                        "Local source links and submodules must be replaced by files: {name}"
++                    ));
++                }
++                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
++                hash.update(name.as_bytes());
++                hash.update([0]);
++                hash.update((bytes.len() as u64).to_le_bytes());
++                hash.update(&bytes);
++                files.push((name.to_string(), path));
++            }
++            let fingerprint = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
++            Ok(Some(LocalSource {
++                root,
++                revision: head,
++                fingerprint,
++                files,
++            }))
++        })
++        .clone()?;
++    if let Some(local) = &local {
++        if local.revision != revision {
++            return Err(format!(
++                "Local source revision {} differs from requested {revision}.",
++                local.revision
++            ));
++        }
++    }
++    if let Some(local) = &local {
++        crate::native_source::verify_local(&local.root, revision)?;
++    }
++    Ok(local)
++}
++
++/// Validates a configured local source and reports the exact fingerprint used by build keys.
++pub fn local_source_provenance(revision: &str) -> Result<Option<serde_json::Value>, String> {
++    Ok(local_source(revision)?
++        .map(|s| serde_json::json!({"path":s.root,"revision":s.revision,"sha256":s.fingerprint})))
++}
++
+ /// Horizon's source at commit `revision`: GitHub's archive of it, unpacked once, with the commit in
+ /// `.horizon-revision` (bundles pin it). A Nightly's commit stays downloadable after the Nightly
+ /// is gone: its `nightly-source/…` tag keeps it (docs/release-flow.md). Links are left out:
+ /// horizon-mixins refuses them, and none is needed to build.
+ fn source(revision: &str) -> Result<PathBuf, String> {
++    // Validate before downloading; the raw archive and local fork remain unchanged.
++    crate::native_source::fingerprint(revision)?;
++    let local = local_source(revision)?.is_some();
++    let raw = raw_source(revision)?;
++    crate::native_source::prepare(&raw, &root().join("patched-source"), revision, local, sync)
++}
++
++fn raw_source(revision: &str) -> Result<PathBuf, String> {
++    if let Some(local) = local_source(revision)? {
++        let dir = root()
++            .join("source")
++            .join(format!("local-{revision}-{}", local.fingerprint));
++        if dir.join(".horizon-revision").is_file() {
++            return Ok(dir);
++        }
++        let partial = dir.with_extension("partial");
++        let _ = fs::remove_dir_all(&partial);
++        let mut copied = Sha256::new();
++        for (name, from) in local.files {
++            let to = partial.join(&name);
++            fs::create_dir_all(to.parent().ok_or("Missing local source parent")?)
++                .map_err(|e| e.to_string())?;
++            let bytes = fs::read(&from).map_err(|e| e.to_string())?;
++            copied.update(name.as_bytes());
++            copied.update([0]);
++            copied.update((bytes.len() as u64).to_le_bytes());
++            copied.update(&bytes);
++            fs::write(&to, bytes).map_err(|e| e.to_string())?;
++            fs::set_permissions(
++                &to,
++                fs::metadata(&from)
++                    .map_err(|e| e.to_string())?
++                    .permissions(),
++            )
++            .map_err(|e| e.to_string())?;
++        }
++        let fingerprint: String = copied
++            .finalize()
++            .iter()
++            .map(|b| format!("{b:02x}"))
++            .collect();
++        if fingerprint != local.fingerprint {
++            let _ = fs::remove_dir_all(&partial);
++            return Err("Local source changed during snapshot; retry after edits finish.".into());
++        }
++        fs::write(partial.join(".horizon-revision"), revision).map_err(|e| e.to_string())?;
++        fs::rename(&partial, &dir).map_err(|e| e.to_string())?;
++        return Ok(dir);
++    }
+     let dir = root().join("source").join(revision);
+     if dir.join(".horizon-revision").is_file() {
+         return Ok(dir);
+@@ -2219,6 +2414,7 @@ fn pipeline(
+     progress: &impl Fn(Step),
+     skip: &[LeftOut],
+     isolate: bool,
++    strict_revision: Option<&str>,
+ ) -> Result<Built, Failed> {
+     let started = std::time::Instant::now();
+     backend::need_prepared(base)?;
+@@ -2228,7 +2424,16 @@ fn pipeline(
+     // folder meanwhile.
+     let incoming = root().join("mods.incoming");
+     let _ = fs::remove_dir_all(&incoming);
+-    let found = bundles(folder)?;
++    let found = if strict_revision.is_some()
++        && fs::read_dir(folder)
++            .map_err(|e| e.to_string())?
++            .next()
++            .is_none()
++    {
++        Vec::new()
++    } else {
++        bundles(folder)?
++    };
+     // #6490: said before anything runs, so a build that fails later still
+     // shows them.
+     for warning in warn_conflicts(&found) {
+@@ -2278,7 +2483,7 @@ fn pipeline(
+         .zip(declared)
+         .filter(|(b, _)| !left_out.iter().any(|l| l.id == b.id))
+         .unzip();
+-    if mods.is_empty() {
++    if mods.is_empty() && strict_revision.is_none() {
+         return Err(Failed::Nothing);
+     }
+     let inputs: Vec<_> = mods
+@@ -2309,14 +2514,31 @@ fn pipeline(
+         None => revision_of(base),
+     };
+     let date = |r: &str| committed(backend::REPO, r);
+-    let (pinned, mut pinned_by) = pinned_revision(&pins, on_base, base_revision, date)?;
++    let (pinned, mut pinned_by) = match strict_revision {
++        Some(revision) => {
++            if !is_revision(revision) {
++                return Err("Invalid exact strict source revision.".to_string().into());
++            }
++            let incompatible = mismatch(&pins, revision);
++            if let Some(ids) = incompatible {
++                return Err(
++                    format!("Strict source revision {} conflicts with {ids}.", revision).into(),
++                );
++            }
++            (revision.to_string(), Vec::new())
++        }
++        None => pinned_revision(&pins, on_base, base_revision, date)?,
++    };
+     // Known without asking GitHub again unless a pin chose the commit.
+-    let base_horizon = match pinned_by.is_empty() {
++    let base_horizon = match pinned_by.is_empty() && strict_revision.is_none() {
+         true => Some(pinned.clone()),
+         false => base_revision().ok(),
+     };
+     let game = || revision_of(origin).ok();
+-    let revision = with_hooks(&mods, pinned.clone(), free, game, hooks_at, catalog_at)?;
++    let revision = match strict_revision {
++        Some(_) => with_hooks(&mods, pinned.clone(), false, || None, hooks_at, catalog_at)?,
++        None => with_hooks(&mods, pinned.clone(), free, game, hooks_at, catalog_at)?,
++    };
+     // Nothing to say when the pin is the base's own commit, or the hook points moved the build.
+     if base_horizon.as_ref() == Some(&revision) || revision != pinned {
+         pinned_by.clear();
+@@ -2406,7 +2628,25 @@ fn pipeline(
+         let fresh = real.join("stage.new");
+         let _ = fs::remove_dir_all(&fresh);
+         if needs_mixins {
+-            let key = inject_cache::key(&revision, &mixins, profile, &ordered)?;
++            let mut key = inject_cache::key(&revision, &mixins, profile, &ordered)?;
++            if let Some(local) = local_source(&revision)? {
++                key = digest(
++                    [
++                        ("mixin-key", key.as_bytes()),
++                        ("local-source", local.fingerprint.as_bytes()),
++                    ]
++                    .into_iter(),
++                );
++            }
++            if let Some(patches) = crate::native_source::fingerprint(&revision)? {
++                key = digest(
++                    [
++                        ("mixin-key", key.as_bytes()),
++                        ("engine-patches", patches.as_bytes()),
++                    ]
++                    .into_iter(),
++                );
++            }
+             let snapshot = inject_cache::snapshot(&real, &key);
+             if snapshot.is_dir() {
+                 progress(Step::CachedMixins);
+@@ -2569,13 +2809,16 @@ fn pipeline(
+             progress,
+         )?;
+         progress(Step::Install);
+-        let about = serde_json::json!({
++        let mut about = serde_json::json!({
+             "base": origin,
+             "horizon": revision,
+             "base_horizon": base_horizon,
+             "pinned_by": pinned_by,
+             "on_base": on_base,
+             "horizon_mixins": mixins,
++            "local_source": local_source(&revision)?.map(|s| serde_json::json!({
++                "path": s.root, "revision": s.revision, "sha256": s.fingerprint,
++            })),
+             "hooks": mods.iter().find_map(|m| m.hooks),
+             "rust": rust_toolchain::VERSION,
+             "profile": compiled.name(),
+@@ -2588,6 +2831,9 @@ fn pipeline(
+             })).collect::<Vec<_>>(),
+             "left_out": left_out.iter().map(LeftOut::to_json).collect::<Vec<_>>(),
+         });
++        if let Some(patches) = crate::native_source::provenance(&revision)? {
++            about["engine_patches"] = patches;
++        }
+         install(base, &version, target, &binary, &about, |dir| {
+             for (step, program) in &post {
+                 progress(Step::PostBuild(step.mod_id.clone()));
+@@ -2694,6 +2940,7 @@ pub fn build(
+                     &progress,
+                     skip,
+                     true,
++                    None,
+                 )
+             },
+             &progress,
+@@ -2713,6 +2960,82 @@ pub fn build(
+     })
+ }
+ 
++/// Strict client build for embedders: no retries excluding mods, no instance selection,
++/// and no pruning of previous builds. The caller selects only after checking this result.
++pub fn build_client_strict(
++    base: &str,
++    folder: &Path,
++    source_revision: &str,
++    profile: Profile,
++    progress: impl Fn(Step),
++) -> Result<String, String> {
++    logged(|| {
++        let built = pipeline(
++            base,
++            folder,
++            false,
++            false,
++            profile,
++            Target::Client,
++            &progress,
++            &[],
++            false,
++            Some(source_revision),
++        )
++        .map_err(String::from)?;
++        if !built.left_out.is_empty() {
++            return Err("Strict build refused: requested mods were omitted.".into());
++        }
++        Ok(built.version)
++    })
++}
++
++/// Copies an external prepared build into managed storage, without editing it or selecting it.
++/// `revision` must be the actual recorded source pin supplied by the embedding profile.
++pub fn register_prepared_base(from: &Path, revision: &str) -> Result<String, String> {
++    if !is_revision(revision) {
++        return Err("An exact 40-character base source revision is required.".into());
++    }
++    let key = digest(std::iter::once((
++        "source",
++        from.as_os_str().as_encoded_bytes(),
++    )));
++    let version = format!("native-base-{}-{}", &revision[..7], &key[..12]);
++    let dir = backend::version_dir(&version);
++    if dir.join(".installed").is_file() {
++        backend::need_prepared(&version)?;
++        return Ok(version);
++    }
++    // A killed older registration may have renamed its files before writing
++    // the completion marker. This owned cache entry is not a playable build.
++    if dir.exists() {
++        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
++    }
++    let partial = backend::version_dir(&format!(".{version}.registering"));
++    let _ = fs::remove_dir_all(&partial);
++    fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
++    copy_base(from, &partial, Target::Client)?;
++    fs::write(
++        partial.join("native-mods.json"),
++        serde_json::json!({
++            "base": version, "horizon": revision, "base_horizon": revision,
++            "target": "client", "mods": [], "left_out": [], "external_source": from,
++        })
++        .to_string(),
++    )
++    .map_err(|e| e.to_string())?;
++    fs::create_dir_all(dir.parent().ok_or("Missing managed versions folder")?)
++        .map_err(|e| e.to_string())?;
++    // Publish the complete marker with the folder, never in a later write.
++    fs::write(partial.join(".installed"), "").map_err(|e| e.to_string())?;
++    fs::rename(&partial, &dir).map_err(|e| e.to_string())?;
++    if let Err(e) = backend::need_prepared(&version) {
++        let _ = fs::remove_dir_all(&dir);
++        return Err(e);
++    }
++    Ok(version)
++}
++
+ /// Builds `folder`'s mods as the headless engine a dedicated server runs (`horizon-engine`,
+ /// docs/server.md): the same pipeline as [`build`] on the same revision, compiled with
+ /// `--no-default-features`, installed as its own version (its key distinct from the game's, so
+@@ -2768,6 +3091,7 @@ pub fn build_server(
+             &progress,
+             &[],
+             false,
++            None,
+         )
+         .map_err(String::from)?;
+         export(&Target::Server.directory(&built.version), &output)?;
+@@ -4430,6 +4754,60 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn prepared_base_registration_recovers_an_interrupted_publication() {
++        let _guard = LOG_TEST.lock().unwrap();
++        let from = dir("prepared-base-recovery");
++        let resources = from.join(".local/horizon-client/26.3");
++        fs::create_dir_all(&resources).unwrap();
++        fs::write(
++            from.join("research-lock.json"),
++            r#"{"minecraft":{"version":"26.3"}}"#,
++        )
++        .unwrap();
++        fs::write(
++            resources.join("horizon-resources.json"),
++            r#"{"minecraft":"26.3"}"#,
++        )
++        .unwrap();
++        let key = digest(std::iter::once((
++            "source",
++            from.as_os_str().as_encoded_bytes(),
++        )));
++        let version = format!("native-base-{}-{}", &A[..7], &key[..12]);
++        let output = backend::version_dir(&version);
++        fs::create_dir_all(&output).unwrap();
++        fs::write(
++            output.join("incomplete-sentinel"),
++            "interrupted before marker",
++        )
++        .unwrap();
++        assert_eq!(register_prepared_base(&from, A).unwrap(), version);
++        assert!(output.join(".installed").is_file());
++        assert!(!output.join("incomplete-sentinel").exists());
++        assert_eq!(register_prepared_base(&from, A).unwrap(), version);
++    }
++
++    #[test]
++    fn strict_client_failure_keeps_last_selected_version_and_instances() {
++        let _guard = LOG_TEST.lock().unwrap();
++        let folder = dir("strict-client-mods");
++        write_bundle(&folder, "hello", "fn hook() {}");
++        let selected = backend::Settings::load().selected;
++        let before = instances::list();
++        let err = build_client_strict(
++            "missing-base",
++            &folder,
++            "d3f799f5d51df0e18f57bf5bb35b01c320b18fdb",
++            Profile::Dev,
++            |_| {},
++        )
++        .unwrap_err();
++        assert!(err.contains("not prepared"), "{err}");
++        assert_eq!(backend::Settings::load().selected, selected);
++        assert_eq!(instances::list(), before);
++    }
++
+     #[test]
+     fn the_setting_picks_the_profile_and_the_old_switch_still_picks_release() {
+         let mut settings = crate::backend::Settings::default();
+diff --git a/launcher/src/native_source.rs b/launcher/src/native_source.rs
+new file mode 100644
+index 0000000..62f76e7
+--- /dev/null
++++ b/launcher/src/native_source.rs
+@@ -0,0 +1,410 @@
++//! Trusted downstream game patches. Unconfigured launchers keep their original source and keys.
++use sha2::{Digest, Sha256};
++use std::{
++    fs,
++    io::Write,
++    path::{Path, PathBuf},
++    process::Stdio,
++    sync::OnceLock,
++};
++
++static PLAN: OnceLock<Plan> = OnceLock::new();
++#[derive(Clone, Debug, PartialEq)]
++struct Patch {
++    name: String,
++    content: String,
++    sha256: String,
++}
++#[derive(Clone, Debug, PartialEq)]
++struct Plan {
++    revision: String,
++    patches: Vec<Patch>,
++    fingerprint: String,
++}
++fn hex(bytes: &[u8]) -> String {
++    bytes.iter().map(|b| format!("{b:02x}")).collect()
++}
++impl Plan {
++    fn new(revision: &str, patches: &[(&str, &str, &str)]) -> Result<Self, String> {
++        if revision.len() != 40
++            || !revision.bytes().all(|b| b.is_ascii_hexdigit())
++            || patches.is_empty()
++        {
++            return Err(
++                "Engine patches require one exact revision and a nonempty patch plan.".into(),
++            );
++        }
++        let mut entries: Vec<Patch> = Vec::new();
++        let mut hash = Sha256::new();
++        hash.update(b"horizon-engine-patches-v1\0");
++        hash.update(revision.as_bytes());
++        for &(name, content, expected) in patches {
++            if name.is_empty()
++                || name.contains(['/', '\\', '\n', '\r'])
++                || name == "."
++                || name == ".."
++                || entries.iter().any(|p| p.name == name)
++            {
++                return Err("Engine patch names must be unique plain filenames.".into());
++            }
++            let sha256 = hex(&Sha256::digest(content.as_bytes()));
++            if content.is_empty() || sha256 != expected {
++                return Err(format!("Engine patch SHA256 mismatch: {name}"));
++            }
++            hash.update((name.len() as u64).to_le_bytes());
++            hash.update(name.as_bytes());
++            hash.update((content.len() as u64).to_le_bytes());
++            hash.update(content.as_bytes());
++            entries.push(Patch {
++                name: name.into(),
++                content: content.into(),
++                sha256,
++            });
++        }
++        Ok(Self {
++            revision: revision.into(),
++            patches: entries,
++            fingerprint: hex(&hash.finalize()),
++        })
++    }
++    fn check_revision(&self, revision: &str) -> Result<(), String> {
++        if revision != self.revision {
++            return Err(format!(
++                "Engine patches require {}, requested {revision}.",
++                self.revision
++            ));
++        }
++        Ok(())
++    }
++    fn record(&self) -> serde_json::Value {
++        serde_json::json!({"revision":self.revision,"sha256":self.fingerprint,"patches":self.patches.iter().map(|p|serde_json::json!({"name":p.name,"sha256":p.sha256})).collect::<Vec<_>>()})
++    }
++    fn verify(&self, source: &Path) -> Result<(), String> {
++        if fs::read_to_string(source.join(".horizon-revision"))
++            .map_err(|e| e.to_string())?
++            .trim()
++            != self.revision
++        {
++            return Err("Patched source revision record differs from its patch plan.".into());
++        }
++        self.verify_changes(source)
++    }
++    fn verify_changes(&self, source: &Path) -> Result<(), String> {
++        for patch in &self.patches {
++            patch.git_apply(source, &["--reverse", "--check"])?;
++        }
++        Ok(())
++    }
++    fn prepare(
++        &self,
++        raw: &Path,
++        cache: &Path,
++        revision: &str,
++        local: bool,
++        copy: impl Fn(&Path, &Path) -> Result<(), String>,
++    ) -> Result<PathBuf, String> {
++        self.check_revision(revision)?;
++        // A local override must already contain every required change. Never patch the original
++        // or silently repair a user's fork (raw is its verified immutable snapshot).
++        if local {
++            self.verify(raw)?;
++            return Ok(raw.into());
++        }
++        let dir = cache.join(format!("{revision}-{}", self.fingerprint));
++        if dir.exists() {
++            let record: serde_json::Value = serde_json::from_slice(
++                &fs::read(dir.join(".horizon-engine-patches.json")).map_err(|e| e.to_string())?,
++            )
++            .map_err(|e| e.to_string())?;
++            if record != self.record() {
++                return Err("Patched source cache record differs from its patch plan.".into());
++            }
++            self.verify(&dir)?;
++            return Ok(dir);
++        }
++        fs::create_dir_all(cache).map_err(|e| e.to_string())?;
++        let partial = dir.with_extension("partial");
++        if partial.exists() {
++            fs::remove_dir_all(&partial).map_err(|e| e.to_string())?;
++        }
++        let result = (|| {
++            copy(raw, &partial)?;
++            for patch in &self.patches {
++                patch.git_apply(&partial, &["--check"])?;
++                patch.git_apply(&partial, &[])?;
++            }
++            self.verify(&partial)?;
++            fs::write(
++                partial.join(".horizon-engine-patches.json"),
++                serde_json::to_vec(&self.record()).map_err(|e| e.to_string())?,
++            )
++            .map_err(|e| e.to_string())?;
++            fs::rename(&partial, &dir).map_err(|e| e.to_string())?;
++            Ok(dir)
++        })();
++        if result.is_err() {
++            let _ = fs::remove_dir_all(&partial);
++        }
++        result
++    }
++}
++impl Patch {
++    fn git_apply(&self, source: &Path, flags: &[&str]) -> Result<(), String> {
++        let mut cmd = crate::process::command("git");
++        cmd.current_dir(source)
++            .arg("apply")
++            .args(flags)
++            .arg("-")
++            .env("GIT_CEILING_DIRECTORIES", source.parent().unwrap_or(source))
++            .env_remove("GIT_DIR")
++            .env_remove("GIT_WORK_TREE")
++            .env_remove("GIT_INDEX_FILE")
++            .env_remove("GIT_COMMON_DIR")
++            .stdin(Stdio::piped())
++            .stdout(Stdio::null())
++            .stderr(Stdio::piped());
++        let mut child = cmd
++            .spawn()
++            .map_err(|e| format!("Engine patch {}: {e}", self.name))?;
++        let written = child
++            .stdin
++            .take()
++            .ok_or("Missing git patch input")?
++            .write_all(self.content.as_bytes());
++        let output = child.wait_with_output().map_err(|e| e.to_string())?;
++        if !output.status.success() {
++            return Err(format!(
++                "Engine patch {} failed: {}",
++                self.name,
++                String::from_utf8_lossy(&output.stderr).trim()
++            ));
++        }
++        written.map_err(|e| e.to_string())
++    }
++}
++
++/// Configure trusted embedded patches once, before native build keys or source are requested.
++/// Each tuple is (plain filename, patch text, independently pinned lowercase SHA256).
++pub fn configure(revision: &str, patches: &[(&str, &str, &str)]) -> Result<(), String> {
++    let plan = Plan::new(revision, patches)?;
++    if let Some(existing) = PLAN.get() {
++        if existing == &plan {
++            return Ok(());
++        }
++        return Err("Engine patch plan is already configured differently.".into());
++    }
++    PLAN.set(plan)
++        .map_err(|_| "Engine patch plan was configured concurrently.".into())
++}
++/// None means the upstream source/cache behavior and keys are unchanged.
++pub fn fingerprint(revision: &str) -> Result<Option<&'static str>, String> {
++    PLAN.get()
++        .map(|p| {
++            p.check_revision(revision)?;
++            Ok(p.fingerprint.as_str())
++        })
++        .transpose()
++}
++pub fn provenance(revision: &str) -> Result<Option<serde_json::Value>, String> {
++    PLAN.get()
++        .map(|p| {
++            p.check_revision(revision)?;
++            Ok(p.record())
++        })
++        .transpose()
++}
++pub(crate) fn verify_local(source: &Path, revision: &str) -> Result<(), String> {
++    if let Some(plan) = PLAN.get() {
++        plan.check_revision(revision)?;
++        plan.verify_changes(source)?;
++    }
++    Ok(())
++}
++pub(crate) fn prepare(
++    raw: &Path,
++    cache: &Path,
++    revision: &str,
++    local: bool,
++    copy: impl Fn(&Path, &Path) -> Result<(), String>,
++) -> Result<PathBuf, String> {
++    match PLAN.get() {
++        Some(plan) => plan.prepare(raw, cache, revision, local, copy),
++        None => Ok(raw.into()),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const REV: &str = "0123456789012345678901234567890123456789";
++    const PATCH: &str = "diff --git a/value.txt b/value.txt\n--- a/value.txt\n+++ b/value.txt\n@@ -1 +1 @@\n-before\n+after\n";
++    fn hash(text: &str) -> String {
++        Sha256::digest(text.as_bytes())
++            .iter()
++            .map(|b| format!("{b:02x}"))
++            .collect()
++    }
++    fn plan(text: &str) -> Plan {
++        Plan::new(REV, &[("test.patch", text, &hash(text))]).unwrap()
++    }
++    struct Temp(PathBuf);
++    impl Temp {
++        fn new() -> Self {
++            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++            let p = std::env::temp_dir().join(format!(
++                "native-source-{}-{}",
++                std::process::id(),
++                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
++            ));
++            fs::create_dir_all(&p).unwrap();
++            Self(p)
++        }
++    }
++    impl Drop for Temp {
++        fn drop(&mut self) {
++            let _ = fs::remove_dir_all(&self.0);
++        }
++    }
++    fn raw(temp: &Temp, value: &str) -> PathBuf {
++        let p = temp.0.join("raw");
++        fs::create_dir_all(&p).unwrap();
++        fs::write(p.join("value.txt"), value).unwrap();
++        fs::write(p.join(".horizon-revision"), REV).unwrap();
++        p
++    }
++    fn copy(from: &Path, to: &Path) -> Result<(), String> {
++        fs::create_dir_all(to).unwrap();
++        for f in ["value.txt", ".horizon-revision"] {
++            fs::copy(from.join(f), to.join(f)).unwrap();
++        }
++        Ok(())
++    }
++    #[test]
++    fn fingerprint_tracks_content_name_and_revision_and_checks_digest() {
++        let a = plan(PATCH);
++        let b = plan(&PATCH.replace("after", "other"));
++        assert_ne!(a.fingerprint, b.fingerprint);
++        assert_ne!(
++            a.fingerprint,
++            Plan::new(REV, &[("renamed.patch", PATCH, &hash(PATCH))])
++                .unwrap()
++                .fingerprint
++        );
++        assert_ne!(
++            a.fingerprint,
++            Plan::new(&"a".repeat(40), &[("test.patch", PATCH, &hash(PATCH))])
++                .unwrap()
++                .fingerprint
++        );
++        assert!(Plan::new(REV, &[("test.patch", PATCH, &"0".repeat(64))]).is_err());
++        assert!(Plan::new("nightly", &[("test.patch", PATCH, &hash(PATCH))]).is_err());
++    }
++    #[test]
++    fn unversioned_download_is_patched_once_and_original_is_unchanged() {
++        let t = Temp::new();
++        let raw = raw(&t, "before\n");
++        let p = plan(PATCH);
++        let cache = t.0.join("cache");
++        let patched = p.prepare(&raw, &cache, REV, false, copy).unwrap();
++        assert_ne!(patched, raw);
++        assert_eq!(
++            fs::read_to_string(patched.join("value.txt")).unwrap(),
++            "after\n"
++        );
++        assert_eq!(
++            fs::read_to_string(raw.join("value.txt")).unwrap(),
++            "before\n"
++        );
++        assert_eq!(
++            fs::read_to_string(patched.join(".horizon-revision")).unwrap(),
++            REV
++        );
++        assert_eq!(
++            p.prepare(&raw, &cache, REV, false, |_, _| panic!(
++                "cache must be reused"
++            ))
++            .unwrap(),
++            patched
++        );
++        fs::write(patched.join("value.txt"), "tampered\n").unwrap();
++        assert!(p.prepare(&raw, &cache, REV, false, copy).is_err());
++    }
++    #[test]
++    fn local_override_requires_already_applied_changes_without_mutation() {
++        let t = Temp::new();
++        let raw = raw(&t, "before\n");
++        let p = plan(PATCH);
++        let cache = t.0.join("cache");
++        assert!(p.prepare(&raw, &cache, REV, true, copy).is_err());
++        assert_eq!(
++            fs::read_to_string(raw.join("value.txt")).unwrap(),
++            "before\n"
++        );
++        fs::write(raw.join("value.txt"), "after\n").unwrap();
++        assert_eq!(
++            p.prepare(&raw, &cache, REV, true, |_, _| panic!(
++                "local must never be copied or patched"
++            ))
++            .unwrap(),
++            raw
++        );
++        assert!(!cache.exists());
++    }
++    #[test]
++    fn failed_patch_or_wrong_revision_never_publishes_source() {
++        let t = Temp::new();
++        let raw = raw(&t, "unexpected\n");
++        let p = plan(PATCH);
++        let cache = t.0.join("cache");
++        assert!(p.prepare(&raw, &cache, REV, false, copy).is_err());
++        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
++        assert_eq!(
++            fs::read_to_string(raw.join("value.txt")).unwrap(),
++            "unexpected\n"
++        );
++        assert!(p
++            .prepare(&raw, &cache, &"a".repeat(40), false, |_, _| panic!(
++                "wrong revision must fail before copy"
++            ))
++            .is_err());
++    }
++    #[test]
++    fn no_configuration_leaves_core_opted_out() {
++        assert!(PLAN.get().is_none());
++        assert_eq!(fingerprint(REV).unwrap(), None);
++        assert_eq!(provenance(REV).unwrap(), None);
++        let source = Path::new("unchanged-source");
++        assert_eq!(
++            super::prepare(
++                source,
++                Path::new("unused-cache"),
++                REV,
++                false,
++                |_, _| panic!("unconfigured core must not copy or patch")
++            )
++            .unwrap(),
++            source
++        );
++    }
++    #[test]
++    fn later_patch_failure_discards_earlier_changes_and_all_cache_output() {
++        let t = Temp::new();
++        let raw = raw(&t, "before\n");
++        let invalid = PATCH.replace("before", "missing");
++        let p = Plan::new(
++            REV,
++            &[
++                ("first.patch", PATCH, &hash(PATCH)),
++                ("second.patch", &invalid, &hash(&invalid)),
++            ],
++        )
++        .unwrap();
++        let cache = t.0.join("cache");
++        assert!(p.prepare(&raw, &cache, REV, false, copy).is_err());
++        assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
++        assert_eq!(
++            fs::read_to_string(raw.join("value.txt")).unwrap(),
++            "before\n"
++        );
++    }
++}
+diff --git a/launcher/src/packs.rs b/launcher/src/packs.rs
+index 506d566..922981f 100644
+--- a/launcher/src/packs.rs
++++ b/launcher/src/packs.rs
+@@ -211,7 +211,7 @@ fn set_line(path: &Path, key: &str, value: &str) -> Result<(), String> {
+     if let Some(dir) = path.parent() {
+         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+     }
+-    fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
++    crate::atomic_file::write(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+ }
+ 
+ /// Turns a pack on or off. A resource pack turned on goes on top; a shader pack turned on
+@@ -253,6 +253,35 @@ pub fn set_enabled(home: &Path, pack: &Pack, on: bool) -> Result<(), String> {
+     }
+ }
+ 
++/// Enabled resource pack file ids in the game's bottom-first priority order.
++pub fn resource_order(home: &Path) -> Vec<String> {
++    enabled(home, Kind::Resource)
++}
++
++/// Reorders exactly the enabled file packs, preserving built-in entries and other options.
++/// Missing, duplicate or extra ids are refused before options.txt is written.
++pub fn set_resource_order(home: &Path, order: &[String]) -> Result<(), String> {
++    let options = home.join(OPTIONS);
++    let text = fs::read_to_string(&options).unwrap_or_default();
++    let mut list = option_list(&text);
++    let before: std::collections::BTreeSet<_> = enabled(home, Kind::Resource).into_iter().collect();
++    let after: std::collections::BTreeSet<_> = order.iter().cloned().collect();
++    if before != after || after.len() != order.len() {
++        return Err("Order must contain each enabled resource pack exactly once.".into());
++    }
++    let mut ordered = order.iter();
++    for id in &mut list {
++        if id.starts_with("file/") {
++            *id = format!("file/{}", ordered.next().expect("validated count"));
++        }
++    }
++    set_line(
++        &options,
++        "resourcePacks",
++        &serde_json::to_string(&list).map_err(|e| e.to_string())?,
++    )
++}
++
+ /// The pack a command names: its file name, or its title (any case).
+ pub fn find(home: &Path, kind: Kind, query: &str) -> Result<Pack, String> {
+     let all = list(home, kind);
+diff --git a/launcher/src/packs/tests.rs b/launcher/src/packs/tests.rs
+index 05a2c6b..e98fea4 100644
+--- a/launcher/src/packs/tests.rs
++++ b/launcher/src/packs/tests.rs
+@@ -172,3 +172,20 @@ fn a_dropped_file_goes_to_its_folder_under_a_free_name() {
+     fs::remove_dir_all(&home).unwrap();
+     fs::remove_dir_all(&drops).unwrap();
+ }
++
++#[test]
++fn reorder_preserves_builtins_unrelated_options_and_rejects_missing() {
++    let home = scratch("reorder");
++    fs::write(home.join("options.txt"), "musicVolume:0.25\nresourcePacks:[\"vanilla\",\"file/a.zip\",\"programmer_art\",\"file/b.zip\"]\ngamma:0.6\n").unwrap();
++    // Ordering is validated against enabled ids; pack bytes are not changed.
++    set_resource_order(&home, &["b.zip".into(), "a.zip".into()]).unwrap();
++    let text = fs::read_to_string(home.join("options.txt")).unwrap();
++    assert!(text.contains("musicVolume:0.25\n"));
++    assert!(text.contains("gamma:0.6\n"));
++    assert_eq!(
++        option_list(&text),
++        ["vanilla", "file/b.zip", "programmer_art", "file/a.zip"]
++    );
++    assert!(set_resource_order(&home, &["a.zip".into()]).is_err());
++    assert_eq!(fs::read_to_string(home.join("options.txt")).unwrap(), text);
++}
+diff --git a/launcher/src/rust_toolchain.rs b/launcher/src/rust_toolchain.rs
+index a67ca98..9069c0e 100644
+--- a/launcher/src/rust_toolchain.rs
++++ b/launcher/src/rust_toolchain.rs
+@@ -70,6 +70,24 @@ pub const WINDOWS_X64_MACHINE: u16 = 0x8664;
+ pub const WINDOWS_ARM64_MACHINE: u16 = 0xaa64;
+ 
+ const HOSTS: &[Host] = &[
++    Host {
++        target: "x86_64-apple-darwin",
++        components: &[
++            (
++                "rustc",
++                "dad7c1300549bc846e1f02652fa11d131b86cdbb8288d64da5f62b4504d62a8f",
++            ),
++            (
++                "cargo",
++                "ed05dab7a703d1b4c6fa5cec8e99272cb1c3902a323986c80e0bc57915c85ddd",
++            ),
++            (
++                "rust-std",
++                "5cc4606fdd6c9226be51f59a333942cc8a203e74f7da38d47aaaf44b986bfe3c",
++            ),
++        ],
++        c_toolchain: None,
++    },
+     Host {
+         target: "aarch64-apple-darwin",
+         components: &[
+@@ -155,6 +173,7 @@ const HOSTS: &[Host] = &[
+ /// This computer's host, if the launcher ships a toolchain for it.
+ fn host_for(os: &str, arch: &str) -> Option<&'static Host> {
+     let target = match (os, arch) {
++        ("macos", "x86_64") => "x86_64-apple-darwin",
+         ("macos", "aarch64") => "aarch64-apple-darwin",
+         ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
+         ("windows", "x86_64") => WINDOWS_X64_TARGET,
+@@ -254,6 +273,10 @@ impl Toolchain {
+         cmd.env("PATH", std::env::join_paths(paths).unwrap_or(path))
+             .env("RUSTC", self.dir.join("bin").join(exe("rustc")))
+             .env("CARGO_HOME", cargo_home());
++        // Direct portable toolchains do not get rustup's library environment.
++        // rust-objcopy on Intel macOS needs the compiler's bundled LLVM dylib.
++        #[cfg(target_os = "macos")]
++        cmd.env("DYLD_FALLBACK_LIBRARY_PATH", self.dir.join("lib"));
+         // gcc, as, ld — and `cargo install`'s build — put scratch files in the temp dir,
+         // which has to be a path they can open too: the build's own, never the player's
+         // (#5189: a Cyrillic user name makes the player's unreadable by MinGW-w64).
+@@ -435,6 +458,23 @@ const COMPLETE: &str = ".installed";
+ /// The toolchain, when it is installed. An incomplete Windows C/link toolchain is reinstalled.
+ pub fn installed() -> Option<Toolchain> {
+     let host = host()?;
++    if let Some(path) = std::env::var_os("HORIZON_RUST_TOOLCHAIN") {
++        let dir = PathBuf::from(path);
++        if !dir.is_absolute() || !dir.join("bin").join(exe("cargo")).is_file() {
++            return None;
++        }
++        let toolchain = Toolchain { dir, host };
++        let out = toolchain
++            .command(&toolchain.dir.join("bin").join(exe("rustc")))
++            .arg("-vV")
++            .output()
++            .ok()?;
++        let text = String::from_utf8_lossy(&out.stdout);
++        return (out.status.success()
++            && text.lines().any(|l| l == format!("release: {VERSION}"))
++            && text.lines().any(|l| l == format!("host: {}", host.target)))
++        .then_some(toolchain);
++    }
+     let toolchain = Toolchain {
+         dir: dir_for(host),
+         host,
+@@ -447,6 +487,11 @@ pub fn install(progress: impl Fn(f32)) -> Result<Toolchain, String> {
+     if let Some(done) = installed() {
+         return Ok(done);
+     }
++    if std::env::var_os("HORIZON_RUST_TOOLCHAIN").is_some() {
++        return Err(format!(
++            "Explicit HORIZON_RUST_TOOLCHAIN is not Rust {VERSION} for this host."
++        ));
++    }
+     let host = host().ok_or_else(|| {
+         if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+             crate::i18n::tr("Native mods are not supported by the Windows ARM64 launcher yet; its managed compiler is not available.")
+@@ -815,6 +860,29 @@ mod tests {
+     use super::*;
+     use std::io::Write;
+ 
++    #[test]
++    fn intel_macos_uses_the_pinned_official_components() {
++        let host = host_for("macos", "x86_64").expect("Intel Mac is a native build host");
++        assert_eq!(host.target, "x86_64-apple-darwin");
++        assert_eq!(
++            host.components,
++            &[
++                (
++                    "rustc",
++                    "dad7c1300549bc846e1f02652fa11d131b86cdbb8288d64da5f62b4504d62a8f"
++                ),
++                (
++                    "cargo",
++                    "ed05dab7a703d1b4c6fa5cec8e99272cb1c3902a323986c80e0bc57915c85ddd"
++                ),
++                (
++                    "rust-std",
++                    "5cc4606fdd6c9226be51f59a333942cc8a203e74f7da38d47aaaf44b986bfe3c"
++                ),
++            ]
++        );
++    }
++
+     #[test]
+     fn every_host_pins_each_component_once_with_a_sha256() {
+         for host in HOSTS {

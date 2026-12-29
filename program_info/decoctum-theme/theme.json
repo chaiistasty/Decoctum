@@ -1,0 +1,21 @@
+{
+  "name": "Decoctum Tea",
+  "widgets": "Fusion",
+  "colors": {
+    "Window": "#101b17", "WindowText": "#c4ddbe",
+    "Base": "#09120e", "AlternateBase": "#14241b",
+    "ToolTipBase": "#1c3024", "ToolTipText": "#e0eed5",
+    "Text": "#c4ddbe", "Button": "#1b2d22", "ButtonText": "#d6e8c9",
+    "BrightText": "#f3b39b", "Link": "#e2b16d",
+    "Highlight": "#93c989", "HighlightedText": "#09120e",
+    "fadeColor": "#101b17", "fadeAmount": 0.38
+  },
+  "logColors": {
+    "Message": "#c4ddbe", "MessageHighlight": "#09120e",
+    "Launcher": "#e2b16d", "LauncherHighlight": "#09120e",
+    "Debug": "#8fae98", "DebugHighlight": "#09120e",
+    "Warning": "#f1c574", "WarningHighlight": "#241d0f",
+    "Error": "#ffb6a4", "ErrorHighlight": "#2a1714",
+    "Fatal": "#ffdbcf", "FatalHighlight": "#48231d"
+  }
+}

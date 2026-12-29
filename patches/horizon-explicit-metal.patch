@@ -1,0 +1,433 @@
+diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
+index eb1de80..ee66dce 100644
+--- a/crates/horizon-client-render/src/gfx.rs
++++ b/crates/horizon-client-render/src/gfx.rs
+@@ -1864,16 +1864,25 @@ fn backend_order(
+     wgpu_backend: bool,
+ ) -> Vec<wgpu::Backends> {
+     use wgpu::Backends;
+-    if os == "macos" || wgpu_backend {
++    if wgpu_backend {
+         return vec![Backends::default()];
+     }
++    if os == "macos" {
++        return vec![if api == GraphicsApi::Metal {
++            Backends::METAL
++        } else {
++            Backends::default()
++        }];
++    }
+     let windows = os == "windows";
+     match api {
+-        GraphicsApi::Auto if windows && arch == "aarch64" => {
++        GraphicsApi::Auto | GraphicsApi::Metal if windows && arch == "aarch64" => {
+             vec![Backends::DX12, Backends::VULKAN, Backends::GL]
+         }
+-        GraphicsApi::Auto if windows => vec![Backends::VULKAN, Backends::DX12, Backends::GL],
+-        GraphicsApi::Auto => vec![Backends::VULKAN, Backends::GL],
++        GraphicsApi::Auto | GraphicsApi::Metal if windows => {
++            vec![Backends::VULKAN, Backends::DX12, Backends::GL]
++        }
++        GraphicsApi::Auto | GraphicsApi::Metal => vec![Backends::VULKAN, Backends::GL],
+         GraphicsApi::Dx12 if windows => vec![Backends::DX12],
+         GraphicsApi::Vulkan | GraphicsApi::Dx12 => vec![Backends::VULKAN],
+         GraphicsApi::OpenGl => vec![Backends::GL],
+@@ -1884,6 +1893,7 @@ fn backends_name(backends: wgpu::Backends) -> &'static str {
+         wgpu::Backends::VULKAN => "Vulkan",
+         wgpu::Backends::DX12 => "DirectX 12",
+         wgpu::Backends::GL => "OpenGL",
++        wgpu::Backends::METAL => "Metal",
+         _ => "graphics",
+     }
+ }
+@@ -12214,15 +12224,36 @@ mod tests {
+             order(GraphicsApi::OpenGl, "linux", "x86_64"),
+             [Backends::GL]
+         );
+-        // WGPU_BACKEND picks the backends itself; macOS has Metal only.
++        // WGPU_BACKEND picks the backends itself; the supported macOS path is Metal.
+         for api in GraphicsApi::ALL {
+             assert_eq!(
+                 backend_order(api, "windows", "aarch64", true),
+                 [Backends::default()]
+             );
+-            assert_eq!(order(api, "macos", "aarch64"), [Backends::default()]);
++            assert_eq!(
++                order(api, "macos", "aarch64"),
++                [if api == GraphicsApi::Metal {
++                    Backends::METAL
++                } else {
++                    Backends::default()
++                }]
++            );
+         }
+     }
++    #[test]
++    fn macos_auto_keeps_default_and_explicit_metal_opens_metal() {
++        use wgpu::Backends;
++        let metal = GraphicsApi::from_name("metal").unwrap_or_default();
++        assert_eq!(
++            backend_order(GraphicsApi::Auto, "macos", "x86_64", false),
++            [Backends::default()]
++        );
++        assert_eq!(
++            backend_order(metal, "macos", "x86_64", false),
++            [Backends::METAL]
++        );
++    }
++
+     #[test]
+     fn a_chosen_api_without_a_gpu_tries_the_others_before_software() {
+         use super::{GraphicsApi, device_search};
+diff --git a/crates/horizon-client-render/src/graphics.rs b/crates/horizon-client-render/src/graphics.rs
+index 2f7e4c3..0cce513 100644
+--- a/crates/horizon-client-render/src/graphics.rs
++++ b/crates/horizon-client-render/src/graphics.rs
+@@ -211,7 +211,7 @@ impl PresentMode {
+ 
+ /// The graphics API the renderer runs on. Windows picks Vulkan, DirectX 12 or
+ /// OpenGL; Linux picks Vulkan or OpenGL; macOS always uses its one backend
+-/// (Metal). Applies at the next start.
++/// (Metal), automatically or explicitly. Applies at the next start.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+ pub enum GraphicsApi {
+     /// Vulkan, then DirectX 12 (Windows), then OpenGL when neither has a surface, adapter or device.
+@@ -221,16 +221,19 @@ pub enum GraphicsApi {
+     Dx12,
+     /// OpenGL, for GPUs with no Vulkan or DirectX 12 driver (Windows and Linux).
+     OpenGl,
++    /// Native macOS rendering. Never offered on Windows or Linux.
++    Metal,
+ }
+ impl GraphicsApi {
+-    pub const ALL: [GraphicsApi; 4] = [
++    pub const ALL: [GraphicsApi; 5] = [
+         GraphicsApi::Auto,
+         GraphicsApi::Vulkan,
+         GraphicsApi::Dx12,
+         GraphicsApi::OpenGl,
++        GraphicsApi::Metal,
+     ];
+     /// The APIs this system offers, in the order the setting cycles through
+-    /// them: DirectX 12 is Windows' third backend, and macOS has no choice.
++    /// them: macOS offers its native Metal backend beside Auto.
+     pub fn choices() -> &'static [GraphicsApi] {
+         const WINDOWS: [GraphicsApi; 4] = [
+             GraphicsApi::Auto,
+@@ -240,7 +243,7 @@ impl GraphicsApi {
+         ];
+         const LINUX: [GraphicsApi; 3] =
+             [GraphicsApi::Auto, GraphicsApi::Vulkan, GraphicsApi::OpenGl];
+-        const MACOS: [GraphicsApi; 1] = [GraphicsApi::Auto];
++        const MACOS: [GraphicsApi; 2] = [GraphicsApi::Auto, GraphicsApi::Metal];
+         if cfg!(windows) {
+             &WINDOWS
+         } else if cfg!(target_os = "macos") {
+@@ -255,6 +258,7 @@ impl GraphicsApi {
+             GraphicsApi::Vulkan => "vulkan",
+             GraphicsApi::Dx12 => "dx12",
+             GraphicsApi::OpenGl => "opengl",
++            GraphicsApi::Metal => "metal",
+         }
+     }
+     pub fn label(self) -> &'static str {
+@@ -263,6 +267,7 @@ impl GraphicsApi {
+             GraphicsApi::Vulkan => "Vulkan",
+             GraphicsApi::Dx12 => "DirectX 12",
+             GraphicsApi::OpenGl => "OpenGL",
++            GraphicsApi::Metal => "Metal",
+         }
+     }
+     /// The API a name stands for, ignoring case; `None` for anything else.
+@@ -271,12 +276,21 @@ impl GraphicsApi {
+             .into_iter()
+             .find(|api| api.name().eq_ignore_ascii_case(s.trim()))
+     }
+-    /// `HORIZON_GRAPHICS_API` (auto, vulkan, dx12 or opengl) if set, else the setting.
++    /// Imported settings may name an API unavailable on this platform.
++    pub fn supported(self) -> Self {
++        if Self::choices().contains(&self) {
++            self
++        } else {
++            Self::Auto
++        }
++    }
++    /// `HORIZON_GRAPHICS_API` (auto, vulkan, dx12, opengl or metal), if supported.
+     pub fn with_env(self) -> Self {
+         std::env::var("HORIZON_GRAPHICS_API")
+             .ok()
+             .and_then(|v| Self::from_name(&v))
+             .unwrap_or(self)
++            .supported()
+     }
+ }
+ 
+@@ -757,7 +771,7 @@ pub struct Graphics {
+     /// pack uniforms still match. Off by default: vanilla loaders redraw every frame
+     /// (or every `shadowInterval`), and a hit with a stale key shows old shadows.
+     pub shadow_cache: bool,
+-    /// The graphics API (Windows only; see `GraphicsApi`).
++    /// The graphics API, applied at the next start (see `GraphicsApi`).
+     pub api: GraphicsApi,
+     /// Translucent quads in vertex buffers of their own (`gfx`'s translucent arena), so their
+     /// back-to-front draws go out in a few calls, for a little more video memory. On by
+@@ -964,7 +978,7 @@ impl Graphics {
+                 "shadowCache" => g.shadow_cache = flag(g.shadow_cache),
+                 "batchTranslucent" => g.translucent_batching = flag(g.translucent_batching),
+                 "hdrSmoothGradients" => g.hdr_smooth_gradients = flag(g.hdr_smooth_gradients),
+-                "graphicsApi" => g.api = GraphicsApi::from_name(value).unwrap_or_default(),
++                "graphicsApi" => g.api = GraphicsApi::from_name(value).unwrap_or_default().supported(),
+                 "pickedShaderPack" => g.shader_pack = value.to_owned(),
+                 "overlay" => {
+                     g.overlay = match value {
+@@ -1145,13 +1159,51 @@ pub fn apply_preset(preset: Preset, s: &mut crate::settings::Settings) {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn macos_can_choose_metal_and_save_it() {
++        if !cfg!(target_os = "macos") {
++            return;
++        }
++        let g = Graphics::parse("graphicsApi:metal\n");
++        assert_eq!(g.api.name(), "metal");
++        assert_eq!(Graphics::parse(&g.serialize()).api, g.api);
++        assert_eq!(
++            GraphicsApi::choices()
++                .iter()
++                .map(|a| a.name())
++                .collect::<Vec<_>>(),
++            ["auto", "metal"]
++        );
++    }
++
++    #[test]
++    fn unsupported_saved_apis_use_the_platform_default() {
++        let unsupported = if cfg!(target_os = "macos") {
++            "opengl"
++        } else {
++            "metal"
++        };
++        assert_eq!(
++            Graphics::parse(&format!("graphicsApi:{unsupported}\n")).api,
++            GraphicsApi::Auto
++        );
++    }
++
+     #[test]
+     fn the_api_choice_matches_the_system() {
+         let choices = GraphicsApi::choices();
+         if cfg!(windows) {
+-            assert_eq!(choices, GraphicsApi::ALL);
++            assert_eq!(
++                choices,
++                [
++                    GraphicsApi::Auto,
++                    GraphicsApi::Vulkan,
++                    GraphicsApi::Dx12,
++                    GraphicsApi::OpenGl
++                ]
++            );
+         } else if cfg!(target_os = "macos") {
+-            assert_eq!(choices, [GraphicsApi::Auto]);
++            assert_eq!(choices, [GraphicsApi::Auto, GraphicsApi::Metal]);
+         } else {
+             assert_eq!(
+                 choices,
+@@ -1212,7 +1264,13 @@ mod tests {
+             hdr_key: "key.keyboard.h".into(),
+             battery: true,
+             shadow_cache: true,
+-            api: GraphicsApi::Dx12,
++            api: if cfg!(windows) {
++                GraphicsApi::Dx12
++            } else if cfg!(target_os = "macos") {
++                GraphicsApi::Metal
++            } else {
++                GraphicsApi::Vulkan
++            },
+             translucent_batching: false,
+             hdr_smooth_gradients: false,
+             shader_pack: "Golden Hour".into(),
+diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-client-render/src/graphics_ui.rs
+index 89bc545..c63bb14 100644
+--- a/crates/horizon-client-render/src/graphics_ui.rs
++++ b/crates/horizon-client-render/src/graphics_ui.rs
+@@ -536,7 +536,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
+                         h(
+                             H::GraphicsApi,
+                             None,
+-                            "Vulkan, then DirectX 12 (Windows) or OpenGL (Linux) where it fails. Next start.",
++                            if cfg!(target_os = "macos") {
++                                "horizon.graphics.api.macos.tooltip"
++                            } else {
++                                "Vulkan, then DirectX 12 (Windows) or OpenGL (Linux) where it fails. Next start."
++                            },
+                         ),
+                         h(
+                             H::TranslucentBatching,
+@@ -619,15 +623,14 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
+             ],
+         ),
+     ];
+-    // Only Windows and Linux have more than one graphics API, translucent batching (Metal
+-    // draws flat) and GPU culling (Metal draws no count the GPU wrote).
++    // Metal draws flat and draws no count the GPU wrote: keep these features hidden on macOS.
+     if cfg!(target_os = "macos") {
+         for (_, groups) in &mut pages {
+             for (_, rows) in groups {
+                 rows.retain(|r| {
+                     !matches!(
+                         r.item,
+-                        Item::Horizon(H::GraphicsApi | H::TranslucentBatching | H::GpuCulling)
++                        Item::Horizon(H::TranslucentBatching | H::GpuCulling)
+                     )
+                 });
+             }
+@@ -922,7 +925,14 @@ impl H {
+             H::ShadowCache => labelled("Shadow Cache", on_off(g.shadow_cache)),
+             // A press across the row, as Calibrate...: the list it opens shows the pick.
+             H::ShaderPacks => Text::literal(lang::get("Shader Packs...")),
+-            H::GraphicsApi => labelled("Graphics API", g.api.label()),
++            H::GraphicsApi => labelled(
++                "Graphics API",
++                if cfg!(target_os = "macos") && g.api == GraphicsApi::Auto {
++                    lang::get("horizon.graphics.api.auto_metal")
++                } else {
++                    g.api.label().to_owned()
++                },
++            ),
+             // These two are greyed out where the device can't (`Item::blocked`): Off, as
+             // they are there, while the saved value waits for a device that can.
+             H::TranslucentBatching => labelled(
+@@ -2152,6 +2162,19 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn macos_graphics_api_is_visible_and_cycles_metal() {
++        if !cfg!(target_os = "macos") {
++            return;
++        }
++        assert!(items().contains(&(Page::Advanced, Item::Horizon(H::GraphicsApi))));
++        let mut s = Settings::default();
++        H::GraphicsApi.cycle(&mut s, false);
++        assert_eq!(s.horizon.api, GraphicsApi::Metal);
++        H::GraphicsApi.cycle(&mut s, true);
++        assert_eq!(s.horizon.api, GraphicsApi::Auto);
++    }
++
+     #[test]
+     fn a_picked_page_shows_alone_in_its_groups_from_the_top() {
+         let mut s = Settings::default();
+diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-client-render/src/options_ui.rs
+index 061c6ea..61429cf 100644
+--- a/crates/horizon-client-render/src/options_ui.rs
++++ b/crates/horizon-client-render/src/options_ui.rs
+@@ -736,6 +736,10 @@ impl Opt {
+                 "options.textureFiltering.anisotropic",
+             ][s.file.int("textureFiltering").clamp(0, 2) as usize]),
+             Opt::GraphicsBackend => tr(match s.horizon.api {
++                crate::graphics::GraphicsApi::Auto if cfg!(target_os = "macos") => {
++                    "horizon.graphics.api.auto_metal"
++                }
++                crate::graphics::GraphicsApi::Metal => "horizon.graphics.api.metal",
+                 crate::graphics::GraphicsApi::OpenGl => "options.graphicsApi.opengl",
+                 crate::graphics::GraphicsApi::Vulkan => "options.graphicsApi.vulkan",
+                 _ => "options.graphicsApi.default",
+@@ -1022,12 +1026,17 @@ impl Opt {
+                 );
+             }
+             Opt::GraphicsBackend => {
+-                // PreferredGraphicsApi: Default, OpenGL, Vulkan; a platform lacking one skips it.
++                // Preserve vanilla's values outside macOS. Metal lives in Horizon's native
++                // graphics file; options.txt keeps vanilla's compatible "default" value.
+                 use crate::graphics::GraphicsApi::{Auto, OpenGl, Vulkan};
+-                let offered: Vec<_> = [Auto, OpenGl, Vulkan]
+-                    .into_iter()
+-                    .filter(|a| crate::graphics::GraphicsApi::choices().contains(a))
+-                    .collect();
++                let offered: Vec<_> = if cfg!(target_os = "macos") {
++                    crate::graphics::GraphicsApi::choices().to_vec()
++                } else {
++                    [Auto, OpenGl, Vulkan]
++                        .into_iter()
++                        .filter(|a| crate::graphics::GraphicsApi::choices().contains(a))
++                        .collect()
++                };
+                 let at = offered
+                     .iter()
+                     .position(|a| *a == s.horizon.api)
+@@ -1257,7 +1266,11 @@ fn graphics_api_tooltip(s: &Settings) -> Text {
+         lines.push(line("options.needsRestart"));
+         lines.push(String::new());
+     }
+-    lines.push(line("options.graphicsApi.tooltip"));
++    lines.push(line(if cfg!(target_os = "macos") {
++        "horizon.graphics.api.macos.tooltip"
++    } else {
++        "options.graphicsApi.tooltip"
++    }));
+     if s.horizon.api == crate::graphics::GraphicsApi::Vulkan {
+         lines.push(String::new());
+         lines.push(line("options.graphicsApi.tooltip.vulkan"));
+@@ -6763,6 +6776,23 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn macos_graphics_api_cycles_auto_metal_and_persists_natively() {
++        if !cfg!(target_os = "macos") {
++            return;
++        }
++        let mut s = Settings::default();
++        Opt::GraphicsBackend.cycle(&mut s, false, [854, 480]);
++        assert_eq!(s.horizon.api.name(), "metal");
++        assert_eq!(s.file.name("preferredGraphicsBackend"), "default");
++        assert_eq!(
++            crate::graphics::Graphics::parse(&s.horizon.serialize()).api,
++            s.horizon.api
++        );
++        Opt::GraphicsBackend.cycle(&mut s, false, [854, 480]);
++        assert_eq!(s.horizon.api, crate::graphics::GraphicsApi::Auto);
++    }
++
+     #[test]
+     fn the_graphics_api_option_cycles_default_opengl_vulkan_and_asks_for_a_restart() {
+         use crate::graphics::GraphicsApi;
+@@ -6851,7 +6881,11 @@ mod tests {
+         assert!(
+             graphics_api_tooltip(&s)
+                 .plain()
+-                .starts_with("Which graphics API")
++                .starts_with(if cfg!(target_os = "macos") {
++                    "Auto uses Metal on macOS."
++                } else {
++                    "Which graphics API"
++                })
+         );
+         s.file
+             .set("maxAnisotropyBit", crate::options_file::V::Int(2));
+@@ -8134,10 +8168,6 @@ mod tests {
+                     Opt::GraphicsBackend => "graphics-api".to_owned(),
+                     o => format!("{o:?}"),
+                 };
+-                // macOS has one graphics API: the graphics screen leaves the row out.
+-                if id == "graphics-api" && cfg!(target_os = "macos") {
+-                    continue;
+-                }
+                 assert!(
+                     graphics_rows.contains(&id),
+                     "{id} is not on the graphics screen"
+diff --git a/crates/horizon-client/assets/horizon/lang/en_us.json b/crates/horizon-client/assets/horizon/lang/en_us.json
+index 84fd75d..e032f46 100644
+--- a/crates/horizon-client/assets/horizon/lang/en_us.json
++++ b/crates/horizon-client/assets/horizon/lang/en_us.json
+@@ -1,4 +1,7 @@
+ {
++  "horizon.graphics.api.auto_metal": "Auto (Metal)",
++  "horizon.graphics.api.metal": "Metal",
++  "horizon.graphics.api.macos.tooltip": "Auto uses Metal on macOS. Choose Metal explicitly or keep Auto. OpenGL and Vulkan are not supported by this macOS build. Applies at the next game start.",
+   "horizon.extras.header.world": "World",
+   "horizon.extras.pregen": "Chunk pregeneration",
+   "horizon.extras.pregen.tooltip": "Enables /pregen in your single-player and LAN worlds. With cheats enabled, use /pregen start to generate an area before exploring it. Does not enable the command on servers you join.",

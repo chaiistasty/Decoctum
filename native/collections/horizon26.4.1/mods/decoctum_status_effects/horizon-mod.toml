@@ -1,0 +1,9 @@
+id = "decoctum_status_effects"
+name = "Status Effect HUD"
+version = "0.3.0"
+description = "Effect names, levels and remaining time."
+authors = ["Decoctum"]
+license = "MIT"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]

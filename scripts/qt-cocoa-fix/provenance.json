@@ -1,0 +1,10 @@
+{
+  "qt_version": "6.8.3",
+  "source": "https://github.com/qt/qtbase/archive/refs/tags/v6.8.3.tar.gz",
+  "upstream_fix": "https://github.com/qt/qtbase/commit/b1ed5f656f064e553b33752f8e87d2f5b9553e38",
+  "adaptation": "Retain resolved placeholder cells for the Qt 6.8.3 cache while preserving its void insertElement API and invalidate ownership; no C++ accessibility interfaces are deleted.",
+  "sha256": {
+    "qtbase-v6.8.3.tar.gz": "cea5c8f2c20d9cbd684f8a402721e63b87a2886e906f6ec7e0f7e1ff69c83206",
+    "qt-6.8.3-cocoa-placeholder-ownership.patch": "e6ea1ea0034b01632f684f16e4f2abc186e3ee6a02bba3072c1b85631e278edd"
+  }
+}

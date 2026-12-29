@@ -1,0 +1,21 @@
+{
+  "name": "Decoctum High Contrast",
+  "widgets": "Fusion",
+  "colors": {
+    "Window": "#000000",
+    "WindowText": "#ffffff",
+    "Base": "#000000",
+    "AlternateBase": "#171717",
+    "ToolTipBase": "#ffffff",
+    "ToolTipText": "#000000",
+    "Text": "#ffffff",
+    "Button": "#171717",
+    "ButtonText": "#ffffff",
+    "BrightText": "#ff9b9b",
+    "Link": "#ffff66",
+    "Highlight": "#ffde59",
+    "HighlightedText": "#000000",
+    "fadeColor": "#000000",
+    "fadeAmount": 0.4
+  }
+}

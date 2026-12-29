@@ -1,0 +1,23 @@
+--- a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
++++ b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+@@ -365,7 +365,19 @@
+             }
+         }
+ 
+-        cache->insertElement(axid, self);
++        // Qt 6.8.3 transfers an owned reference to its native-element cache.
++        // A placeholder is already owned by the row array, so give the cache
++        // its own reference, as in upstream QTBUG-134784 (b1ed5f6).
++        // Keep the 6.8.3 cache API and its invalidate/release ownership intact.
++        QMacAccessibilityElement *previous = cache->elementForId(axid);
++        if (previous != self) {
++            [self retain];
++            cache->insertElement(axid, self);
++            // Publish the retained replacement before destruction notifications
++            // can reenter the native-element cache.
++            if (previous)
++                [previous invalidate];
++        }
+     }
+     return iface;
+ }

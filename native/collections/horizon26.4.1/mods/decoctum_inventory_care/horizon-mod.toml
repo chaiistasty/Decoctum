@@ -1,0 +1,9 @@
+id = "decoctum_inventory_care"
+name = "Inventory Care"
+version = "0.3.0"
+description = "Low durability warnings for both hands and equipped armour."
+authors = ["Decoctum"]
+license = "MIT"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]

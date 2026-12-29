@@ -1,0 +1,9 @@
+id = "decoctum_advancement_notices"
+name = "Advancement Notices"
+version = "0.3.0"
+description = "Animated advancement plaques at the top of the screen."
+authors = ["Decoctum"]
+license = "MIT"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]

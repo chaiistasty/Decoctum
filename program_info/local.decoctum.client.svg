@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="screen" x1="28" y1="28" x2="228" y2="228" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#142c24"/>
+      <stop offset="1" stop-color="#070e12"/>
+    </linearGradient>
+    <linearGradient id="phosphor" x1="65" y1="40" x2="205" y2="215" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c0f7a2"/>
+      <stop offset="0.45" stop-color="#74e3cc"/>
+      <stop offset="0.78" stop-color="#8eafea"/>
+      <stop offset="1" stop-color="#b39ae6"/>
+    </linearGradient>
+  </defs>
+  <rect x="28" y="28" width="200" height="200" rx="43" fill="url(#screen)" stroke="#456a5d" stroke-width="1.5"/>
+  <g transform="translate(30 30) scale(0.76)">
+    <path d="M166 103h21a29 29 0 0 1 0 58h-16v-15h16a14 14 0 0 0 0-28h-21z" fill="url(#phosphor)"/>
+    <path d="M52 99h122v51a36 36 0 0 1-36 36H88a36 36 0 0 1-36-36z" fill="url(#phosphor)"/>
+    <path d="M88 77V48M119 77V40M150 77V48" fill="none" stroke="url(#phosphor)" stroke-width="11" stroke-linecap="round"/>
+    <path d="M45 204h160" fill="none" stroke="url(#phosphor)" stroke-width="12" stroke-linecap="round"/>
+  </g>
+</svg>

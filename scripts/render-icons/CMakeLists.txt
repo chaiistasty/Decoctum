@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.25)
+project(DecoctumBranding LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Gui Svg)
+add_executable(render-branding render.cpp)
+target_link_libraries(render-branding PRIVATE Qt6::Gui Qt6::Svg)
