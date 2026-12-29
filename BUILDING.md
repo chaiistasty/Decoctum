@@ -6,7 +6,8 @@ On Ubuntu 24.04 use build-essential cmake ninja-build extra-cmake-modules pkg-co
 
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DBUILD_TESTING=ON -DCMAKE_INSTALL_PREFIX=/usr
     cmake --build build --target decoctum HorizonTools HorizonInstance HorizonUi HorizonLaunchSpec HorizonDistributionSmoke
-    QT_QPA_PLATFORM=offscreen ctest --test-dir build -R '^Horizon' --output-on-failure
+    mkdir -p "$HOME/.cache/decoctum-tests"
+    DECOCTUM_TEST_TMPDIR="$HOME/.cache/decoctum-tests" QT_QPA_PLATFORM=offscreen ctest --test-dir build -R '^Horizon' --output-on-failure
     DESTDIR="$PWD/dist" cmake --install build
 
 See .github/workflows/build.yml for Windows CLANG64 dependencies and the exact mod build. On macOS use Qt 6.8.3, CMAKE_OSX_DEPLOYMENT_TARGET=12.0 and CMAKE_OSX_ARCHITECTURES=x86_64 or arm64, with a local installation prefix. See patches/README.md for the Cocoa fix. Install the rebuilt platform plugin before signing.

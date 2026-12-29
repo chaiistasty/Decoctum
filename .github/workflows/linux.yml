@@ -29,7 +29,9 @@ jobs:
           cmake --build build --parallel 4 --target JavaCheck NewLaunch NewLaunchLegacy decoctum HorizonTools HorizonInstance HorizonUi HorizonLaunchSpec HorizonDistributionSmoke
       - name: Run tests and check staged package
         run: |
-          ctest --test-dir build -R '^Horizon' --timeout 120 --output-on-failure
+          # The launcher prompts if user instances are stored inside QDir::tempPath().
+          mkdir -p "$PWD/profiles"
+          DECOCTUM_TEST_TMPDIR="$PWD/profiles" ctest --test-dir build -R '^Horizon' --timeout 120 --output-on-failure
           DESTDIR="$PWD/dist" cmake --install build
           dist/usr/bin/decoctum --dir "$RUNNER_TEMP/test" --version
           tar czf ubuntu.tar.gz dist build/HorizonDistributionSmoke
