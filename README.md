@@ -1,5 +1,8 @@
 # Decoctum Client
 
+> [!NOTE]
+> **Decoctum v0.3.1 is coming soon.** The current release, [v0.3.0](https://github.com/chaiistasty/Decoctum/releases/tag/v0.3.0), still requires your own Minecraft Java Edition 26.4.1 files.
+
 Decoctum Client (TeaClient) is an independent, GPL-3.0-only fork of [Prism Launcher 11.1.1](https://github.com/PrismLauncher/PrismLauncher/tree/11.1.1). It preserves Prism's native C++/Qt launcher and adds local Horizon Rust instances.
 
 ## Horizon 26.4.1 · 0.3.0
