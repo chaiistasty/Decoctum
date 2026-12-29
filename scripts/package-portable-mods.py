@@ -21,7 +21,7 @@ for name, path in sorted(files.items()):
         manifest = package.read("horizon-mod.toml").decode()
         binary = package.read("mod.wasm")
         cargo = package.read("Cargo.toml").decode()
-        if not binary.startswith(b"\x00asm") or lock["sdk"] not in cargo or "[native]" in manifest:
+        if not binary.startswith(b"\x00asm") or lock["sdk"] not in cargo or re.search(r"(?m)^\s*\[+native[.\]]", manifest) or not re.search(r"(?m)^\[wasm\]", manifest):
             raise ValueError(f"Wrong module or SDK for {name}")
 
         def string(key):

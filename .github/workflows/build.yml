@@ -36,7 +36,7 @@ jobs:
         run: |
           set -eu
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DBUILD_TESTING=ON -DLauncher_BUILD_PLATFORM=Windows-x64-Decoctum -DCMAKE_INSTALL_PREFIX="$PWD/dist"
-          cmake --build build --parallel 4 --target decoctum decoctum_filelink HorizonDistributionSmoke
+          cmake --build build --parallel 4 --target JavaCheck NewLaunch NewLaunchLegacy decoctum decoctum_filelink HorizonDistributionSmoke
           for part in Runtime Unspecified portable; do
             cmake --install build --component "$part"
           done
