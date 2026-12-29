@@ -4,7 +4,7 @@ Decoctum Client (TeaClient) is an independent, GPL-3.0-only fork of [Prism Launc
 
 ## Horizon 26.4.1 · 0.3.0
 
-Select **Add Instance → Horizon (Rust Edition)** and leave the build folder empty. Decoctum installs the pinned platform engine, verifies its SHA-256 and prepares resources from your own Minecraft installation. The full package includes a fallback for expired nightly links. Choose the optional precompiled WebAssembly collection to play without installing Rust. See the [setup guide and differences from 26.3](docs/modding/26.4.1.md).
+Select **Add Instance → Horizon (Rust Edition)** and leave the build folder empty. Decoctum installs the pinned platform engine, verifies its SHA-256 and prepares resources from your own Minecraft installation. The full package includes a fallback for interrupted downloads. Choose the optional precompiled WebAssembly collection to play without installing Rust. See the [setup guide and differences from 26.3](docs/modding/26.4.1.md).
 
 [Downloads and source](https://github.com/chaiistasty/Decoctum/releases) · [Build instructions](BUILDING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
