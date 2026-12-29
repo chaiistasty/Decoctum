@@ -5,7 +5,7 @@ Use a C++20 toolchain, Qt 6 (Core, Widgets, NetworkAuth, OpenGL, Test, XML, Conc
 On Ubuntu 24.04 use build-essential cmake ninja-build extra-cmake-modules pkg-config scdoc qt6-base-dev libqt6networkauth6-dev libqt6opengl6-dev libarchive-dev cmark libcmark-dev libqrencode-dev zlib1g-dev gamemode-dev libgamemode0 libxcb-cursor-dev libtomlplusplus-dev openjdk-17-jdk-headless.
 
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DBUILD_TESTING=ON -DCMAKE_INSTALL_PREFIX=/usr
-    cmake --build build --target decoctum HorizonTools HorizonInstance HorizonUi HorizonLaunchSpec HorizonDistributionSmoke
+    cmake --build build --target man JavaCheck NewLaunch NewLaunchLegacy decoctum HorizonTools HorizonInstance HorizonUi HorizonLaunchSpec HorizonDistributionSmoke
     mkdir -p "$HOME/.cache/decoctum-tests"
     DECOCTUM_TEST_TMPDIR="$HOME/.cache/decoctum-tests" QT_QPA_PLATFORM=offscreen ctest --test-dir build -R '^Horizon' --output-on-failure
     DESTDIR="$PWD/dist" cmake --install build

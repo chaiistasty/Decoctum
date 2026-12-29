@@ -26,7 +26,7 @@ jobs:
       - name: Compile
         run: |
           cmake -S launcher -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DBUILD_TESTING=ON -DLauncher_BUILD_PLATFORM=Linux-x86_64-Decoctum
-          cmake --build build --parallel 4 --target JavaCheck NewLaunch NewLaunchLegacy decoctum HorizonTools HorizonInstance HorizonUi HorizonLaunchSpec HorizonDistributionSmoke
+          cmake --build build --parallel 4 --target man JavaCheck NewLaunch NewLaunchLegacy decoctum HorizonTools HorizonInstance HorizonUi HorizonLaunchSpec HorizonDistributionSmoke
       - name: Run tests and check staged package
         run: |
           # The launcher prompts if user instances are stored inside QDir::tempPath().
