@@ -1,0 +1,35 @@
+name: Verify packaged launcher
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        required: true
+        options: [windows, apple]
+      package_sha256:
+        type: string
+        required: true
+      probe_sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ${{ inputs.platform == 'apple' && 'macos-latest' || 'windows-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the two candidate assets and verify both hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_HASH: ${{ inputs.package_sha256 }}
+          PROBE_HASH: ${{ inputs.probe_sha256 }}
+        run: python3 scripts/verify-candidate.py download
+      - name: Launch a fresh extraction and exercise installation
+        env:
+          HORIZON_LAUNCHER_NO_SELF_UPDATE: '1'
+          HORIZON_NO_AUDIO: '1'
+        run: python3 scripts/verify-candidate.py test
