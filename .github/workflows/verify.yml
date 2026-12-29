@@ -13,9 +13,11 @@ on:
         type: string
         required: true
 permissions:
-  contents: read
+  # GitHub restricts draft downloads to repository writers. Only the download step receives the token.
+  contents: write
 jobs:
   smoke:
+    if: github.ref == 'refs/heads/main'
     runs-on: ${{ inputs.platform == 'apple' && 'macos-latest' || 'windows-latest' }}
     timeout-minutes: 15
     steps:
